@@ -154,6 +154,7 @@ import { MaterialSourceRefusedError } from '@/lib/server/material-extraction/err
 
 const log = createLogger('PDFProviders');
 const DEFAULT_MINERU_BACKEND = 'pipeline';
+const MANAGED_MINERU_HEADERS_TIMEOUT_MS = 15 * 60_000;
 
 export function getMinerUBackend(): string {
   return process.env.PDF_MINERU_BACKEND?.trim() || DEFAULT_MINERU_BACKEND;
@@ -292,7 +293,13 @@ export function selfHostedMinerUFailure(status: number, rawBody: string): Error 
 // the strict transport pins the connect address to the vetted DNS answers and
 // refuses a 3xx instead of following it.
 function selfHostedMinerUPolicy(managed: boolean | undefined): ProviderFetchPolicy {
-  return { allowLocalNetworks: managed ? true : undefined, rejectRedirects: true };
+  return {
+    allowLocalNetworks: managed ? true : undefined,
+    rejectRedirects: true,
+    // /file_parse starts its response only after inference, which can take
+    // longer than Undici's five-minute default for a CPU-parsed PDF chunk.
+    headersTimeout: managed ? MANAGED_MINERU_HEADERS_TIMEOUT_MS : undefined,
+  };
 }
 
 const SELF_HOSTED_MINERU_CONNECTION_FAILED =

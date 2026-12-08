@@ -199,6 +199,10 @@ try {
             $modelDir = [Environment]::GetEnvironmentVariable('MINERU_MODEL_BASE_DIR', 'User')
             if ($modelDir) { $defaults['MINERU_MODEL_BASE_DIR'] = $modelDir }
         }
+        $mineruOnnxDevice = Get-LocalSetting -Root $root -Name MINERU_MODEL_ONNX_DEVICE
+        if ($mineruOnnxDevice) {
+            $defaults['MINERU_MODEL_ONNX_DEVICE'] = $mineruOnnxDevice
+        }
         if ($env:PDF_MINERU_CHUNK_CONCURRENCY) {
             $defaults.Remove('PDF_MINERU_CHUNK_CONCURRENCY')
         }

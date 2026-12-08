@@ -133,7 +133,11 @@ describe('self-hosted MinerU PDF chunks', () => {
       headers: { Authorization: 'Bearer test-key' },
       signal,
     });
-    expect(policy).toEqual({ allowLocalNetworks: true, rejectRedirects: true });
+    expect(policy).toEqual({
+      allowLocalNetworks: true,
+      rejectRedirects: true,
+      headersTimeout: 15 * 60_000,
+    });
     const form = init!.body as FormData;
     expect([...form.keys()]).toEqual([
       'files',
@@ -455,9 +459,14 @@ describe('self-hosted MinerU PDF chunks', () => {
     'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   ])('leaves %s whole', async (mimeType) => {
     const bytes = await pdf(5);
-    await parseWithMinerUDocument(config, bytes, { fileName: 'office-file', mimeType });
+    await parseWithMinerUDocument({ ...config, managed: false }, bytes, {
+      fileName: 'office-file',
+      mimeType,
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const file = fileOf(fetchMock.mock.calls[0][1]!);
+    const [, init, policy] = fetchMock.mock.calls[0];
+    expect(policy).toEqual({ allowLocalNetworks: undefined, rejectRedirects: true });
+    const file = fileOf(init!);
     expect(file.name).toBe('office-file');
     expect(file.type).toBe(mimeType);
     expect(Buffer.from(await file.arrayBuffer())).toEqual(bytes);
