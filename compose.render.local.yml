@@ -1,0 +1,21 @@
+name: openmaic-local-video
+services:
+  render-service:
+    image: openmaic-render-service:1.6.1
+    build:
+      context: .
+      dockerfile: render-service/Dockerfile
+    pull_policy: never
+    restart: unless-stopped
+    stop_grace_period: 91m
+    cap_add: [NET_ADMIN]
+    ports:
+      - '127.0.0.1:9000:9000'
+    mem_limit: 4g
+    shm_size: 2g
+    environment:
+      RENDER_RESOURCE_PROFILE: low-memory
+      RENDER_MAX_QUEUE: '2'
+      RENDER_JOB_DEADLINE_MS: '5400000'
+      PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS: '900000'
+      HF_STATIC_DEDUP: 'false'
