@@ -70,6 +70,11 @@ export function resolveAgentToolTimeoutMs(
 ): number {
   const override = AGENT_TOOL_TIMEOUT_OVERRIDES[toolName];
   if (override !== undefined) return override;
+  if (toolName === 'generate_tts') {
+    // One page can require several serial provider requests.
+    const pageMs = Number(env.OPENMAIC_AGENT_TTS_TIMEOUT_MS);
+    if (Number.isInteger(pageMs) && pageMs > 0 && pageMs <= 2_147_483_647) return pageMs;
+  }
   const raw = env[AGENT_TOOL_TIMEOUT_ENV]?.trim();
   const parsed = raw ? Number(raw) : NaN;
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_AGENT_TOOL_TIMEOUT_MS;

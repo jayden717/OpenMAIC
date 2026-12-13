@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { generateTTS } from '@/lib/audio/tts-providers';
+import * as transport from '@/lib/server/audio-provider-fetch';
 
 const mockFetch = vi.hoisted(() => vi.fn() as Mock);
 // The provider adapters now issue requests through undici's fetch (with a
@@ -25,6 +26,29 @@ function wavBytes(): ArrayBuffer {
 describe('Lemonade TTS', () => {
   beforeEach(() => {
     mockFetch.mockReset();
+  });
+
+  it('allows long synthesis requests on the validated transport', async () => {
+    vi.stubEnv('TTS_REQUEST_TIMEOUT_MS', '480000');
+    const request = vi.spyOn(transport, 'audioProviderFetch');
+    mockFetch.mockResolvedValueOnce(
+      new Response(wavBytes(), { headers: { 'content-type': 'audio/wav' } }),
+    );
+    try {
+      await generateTTS({ providerId: 'lemonade-tts', voice: 'af_heart', managed: true }, 'hello');
+      expect(request).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        expect.objectContaining({
+          headersTimeout: 480_000,
+          bodyTimeout: 480_000,
+          allowLocalNetworks: true,
+        }),
+      );
+    } finally {
+      request.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('posts to /audio/speech with kokoro-v1 + wav and bubble-up audio bytes', async () => {

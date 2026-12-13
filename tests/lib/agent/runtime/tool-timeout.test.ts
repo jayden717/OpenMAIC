@@ -75,6 +75,20 @@ describe('resolveAgentToolTimeoutMs', () => {
     expect(resolveAgentToolTimeoutMs('any_tool')).toBe(7000);
   });
 
+  it('allows extra time for a page of narration without extending unrelated tools', () => {
+    const env = {
+      ...process.env,
+      OPENMAIC_AGENT_TOOL_TIMEOUT_MS: '7000',
+      OPENMAIC_AGENT_TTS_TIMEOUT_MS: '1800000',
+    };
+    expect(resolveAgentToolTimeoutMs('generate_tts', env)).toBe(1_800_000);
+    expect(resolveAgentToolTimeoutMs('any_tool', env)).toBe(7000);
+    for (const invalid of ['', 'bad', '0', '-1', '1.5', '2147483648']) {
+      env.OPENMAIC_AGENT_TTS_TIMEOUT_MS = invalid;
+      expect(resolveAgentToolTimeoutMs('generate_tts', env)).toBe(7000);
+    }
+  });
+
   it('prefers the per-tool override map over the env default', () => {
     setEnv('7000');
     expect(AGENT_TOOL_TIMEOUT_OVERRIDES['generate_scene']).toBeGreaterThan(7000);

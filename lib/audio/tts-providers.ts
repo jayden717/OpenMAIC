@@ -141,7 +141,14 @@ function ttsFetch(
   url: string,
   init: RequestInit,
 ): Promise<Response> {
-  return audioProviderFetch(url, init, audioEndpointPolicy(target));
+  // A local synthesizer may send no headers until the whole clip is ready.
+  // Let the request signal own the deadline even beyond undici's five minutes.
+  const timeoutMs = ttsRequestTimeoutMs();
+  return audioProviderFetch(url, init, {
+    ...audioEndpointPolicy(target),
+    headersTimeout: timeoutMs,
+    bodyTimeout: timeoutMs,
+  });
 }
 
 /**
@@ -225,10 +232,12 @@ export class TTSInvalidResponseError extends Error {
  */
 const DEFAULT_TTS_REQUEST_TIMEOUT_MS = 30_000;
 
-function ttsRequestTimeoutMs(): number {
+export function ttsRequestTimeoutMs(): number {
   const raw = process.env.TTS_REQUEST_TIMEOUT_MS?.trim();
   const parsed = raw ? Number(raw) : NaN;
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_TTS_REQUEST_TIMEOUT_MS;
+  return Number.isInteger(parsed) && parsed > 0 && parsed <= 2_147_483_647
+    ? parsed
+    : DEFAULT_TTS_REQUEST_TIMEOUT_MS;
 }
 
 /**

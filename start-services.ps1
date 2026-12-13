@@ -129,23 +129,35 @@ $root = $PSScriptRoot
 $package = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json
 $pnpm = ($package.packageManager -split '\+', 2)[0]
 $condaArgs = @('run', '--no-capture-output', '-n', 'py314')
+$cosyVoiceRuntime = Get-LocalSetting -Root $root -Name OPENMAIC_COSYVOICE_RUNTIME_DIR
 $services = @(
     @{
         Name = 'MinerU'; Port = 8888
         Probe = 'http://127.0.0.1:8888/'
         IdentityField = 'service'; Identity = 'openmaic-mineru-bridge'
         Args = $condaArgs + @('python', '-B', 'scripts\mineru_bridge.py')
-    },
+    }
     @{
         Name = 'TTS'; Port = 8890
         Probe = 'http://127.0.0.1:8890/'
         IdentityField = 'service'; Identity = 'openmaic-sapi-tts'
         Args = $condaArgs + @('python', '-B', 'scripts\windows_tts_bridge.py')
-    },
+    }
+    if ($cosyVoiceRuntime) {
+        @{
+            Name = 'CosyVoice'; Port = 8891
+            Probe = 'http://127.0.0.1:8891/'
+            IdentityField = 'service'; Identity = 'openmaic-cosyvoice-tts'
+            # Loading the FP32 model and preparing the voice can exceed 3 min after a build.
+            ReadyTimeoutSec = 360
+            Args = $condaArgs + @('python', '-B', 'scripts\cosyvoice_tts_bridge.py')
+        }
+    }
     @{
         Name = 'OpenMAIC'; Port = 3000
         Probe = 'http://127.0.0.1:3000/api/health'
         IdentityField = 'version'; Identity = $package.version
+        ReadyTimeoutSec = 120
         Args = $condaArgs + @('npm.cmd', 'exec', '--yes', "--package=$pnpm", '--',
                              'pnpm', 'start', '--hostname', '127.0.0.1', '--port', '3000')
     }
@@ -203,6 +215,9 @@ try {
         if ($mineruOnnxDevice) {
             $defaults['MINERU_MODEL_ONNX_DEVICE'] = $mineruOnnxDevice
         }
+        if ($cosyVoiceRuntime) {
+            $defaults['OPENMAIC_COSYVOICE_RUNTIME_DIR'] = $cosyVoiceRuntime
+        }
         if ($env:PDF_MINERU_CHUNK_CONCURRENCY) {
             $defaults.Remove('PDF_MINERU_CHUNK_CONCURRENCY')
         }
@@ -229,12 +244,13 @@ try {
             $started += $process
 
             $timer = [Diagnostics.Stopwatch]::StartNew()
+            $readyTimeout = if ($service.ContainsKey('ReadyTimeoutSec')) { $service.ReadyTimeoutSec } else { 60 }
             while (-not (Test-ServiceReady $service)) {
                 if ($process.HasExited) {
                     throw "$($service.Name) exited with code $($process.ExitCode). See $stderr"
                 }
-                if ($timer.Elapsed.TotalSeconds -ge 60) {
-                    throw "$($service.Name) did not pass its health check within 60 seconds. See $stderr"
+                if ($timer.Elapsed.TotalSeconds -ge $readyTimeout) {
+                    throw "$($service.Name) did not pass its health check within $readyTimeout seconds. See $stderr"
                 }
                 Start-Sleep -Milliseconds 400
             }

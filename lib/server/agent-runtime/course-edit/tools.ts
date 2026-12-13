@@ -3,18 +3,24 @@ import { Type } from 'typebox';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 
 import type { AppDocumentOutline } from '@/lib/document-store/persistence-types';
+import { createLogger } from '@/lib/logger';
+import type { LegacySpeechAction } from '@/lib/types/action';
 import type { Scene } from '@/lib/types/stage';
 import { matchOutlineEntries } from '../course-outline-union';
 import { putSceneBringingCurrent } from '../document-writes';
 import { createBlankScene } from './apply';
-import type { CourseToolDeps } from '../course-tools';
+import type { CourseStore, CourseToolDeps } from '../course-tools';
 import { COURSE_STAGE_ID_DESCRIPTION } from '../course-stage';
+import type { OwnerScopedDocumentStore } from '../owner-scoped-documents';
 import {
   describeNarrationVoice,
   formatTtsFailureTally,
+  isSceneTtsTimeout,
   synthesizeSceneNarration,
 } from '../scene-tts';
 import { runStageMutation } from '../mutation-fence';
+
+const log = createLogger('GenerateTts');
 
 const Target = {
   stageId: Type.String({ description: COURSE_STAGE_ID_DESCRIPTION }),
@@ -103,6 +109,52 @@ export function generateTtsPromptBlock(): string {
   return 'Use generate_tts after narration edits.';
 }
 
+/** Only attach completed clips whose narration and previous recording are still current. */
+async function recoverTimedOutNarration(
+  store: CourseStore & Partial<Pick<OwnerScopedDocumentStore, 'mutateScene'>>,
+  stageId: string,
+  original: Scene,
+  rendered: Scene,
+): Promise<Scene | null> {
+  if (!store.mutateScene) return null;
+  const clips = new Map<string, { before: LegacySpeechAction; audioId: string }>();
+  for (const [index, action] of (rendered.actions ?? []).entries()) {
+    const before = original.actions?.[index];
+    if (action.type !== 'speech' || before?.type !== 'speech' || action.id !== before.id) continue;
+    if (action.audioId && action.audioId !== before.audioId) {
+      clips.set(action.id, { before, audioId: action.audioId });
+    }
+  }
+  if (!clips.size) return null;
+
+  // A slow provider can take minutes. Merge under the owner store's write lock.
+  let saved: Scene | null = null;
+  const written = await store.mutateScene(stageId, original.id, (current) => {
+    if (!current?.actions) return null;
+    let changed = false;
+    const actions = current.actions.map((action) => {
+      const clip = clips.get(action.id);
+      if (action.type !== 'speech' || !clip) return action;
+      const { before, audioId } = clip;
+      if (
+        action.text !== before.text ||
+        action.speed !== before.speed ||
+        action.voice !== before.voice ||
+        action.audioId !== before.audioId ||
+        (action as LegacySpeechAction).audioUrl !== before.audioUrl ||
+        action.audioInvalidated !== before.audioInvalidated
+      ) {
+        return action;
+      }
+      changed = true;
+      return { ...action, audioId, audioUrl: audioId };
+    });
+    saved = changed ? { ...current, actions } : null;
+    return saved;
+  });
+  return written ? saved : null;
+}
+
 export function buildCourseAudioAndDeckTools(deps: CourseToolDeps): AgentTool<never, never>[] {
   const generateTts: AgentTool<typeof GenerateTtsParams> & {
     capability: 'tts';
@@ -117,15 +169,48 @@ export function buildCourseAudioAndDeckTools(deps: CourseToolDeps): AgentTool<ne
     promptBlock: generateTtsPromptBlock(),
     async execute(_callId, params, signal) {
       const doc = await deps.store.loadDocument(params.stageId);
-      const scene = resolveScene(doc?.scenes ?? [], params);
-      if (!doc || !scene) return result('Page not found. Call list_scenes.', {}, true);
-      const summary = await (deps.synthesizeTts ?? synthesizeSceneNarration)({
-        scene,
-        force: params.force ?? false,
-        roster: doc.stage.generatedAgentConfigs,
-        signal,
-        ownerId: deps.ownerId,
-      });
+      const original = resolveScene(doc?.scenes ?? [], params);
+      if (!doc || !original) return result('Page not found. Call list_scenes.', {}, true);
+      const checkpoint = (page: Scene) => {
+        deps.onCheckpoint({
+          tool: 'generate_tts',
+          stageId: params.stageId,
+          sceneId: page.id,
+          order: page.order,
+          title: page.title,
+          sceneType: page.type,
+          detail: `narration audio persisted for ${page.id}`,
+        });
+      };
+      // Synthesis stamps each completed speech action in place.
+      const scene: Scene = {
+        ...original,
+        actions: original.actions?.map((action) =>
+          action.type === 'speech' ? { ...action } : action,
+        ),
+      };
+      let summary;
+      try {
+        summary = await (deps.synthesizeTts ?? synthesizeSceneNarration)({
+          scene,
+          force: params.force ?? false,
+          roster: doc.stage.generatedAgentConfigs,
+          signal,
+          ownerId: deps.ownerId,
+        });
+      } catch (error) {
+        if (!signal?.aborted && isSceneTtsTimeout(error)) {
+          try {
+            const partial = await runStageMutation(signal, () =>
+              recoverTimedOutNarration(deps.store, params.stageId, original, scene),
+            );
+            if (partial) checkpoint(partial);
+          } catch {
+            if (!signal?.aborted) log.warn('Could not save completed narration after a timeout.');
+          }
+        }
+        throw error;
+      }
       if (!summary.available) {
         return result(
           'No enabled server TTS capability is available. The page was unchanged.',
@@ -139,15 +224,7 @@ export function buildCourseAudioAndDeckTools(deps: CourseToolDeps): AgentTool<ne
         await runStageMutation(signal, () =>
           putSceneBringingCurrent(deps.store, params.stageId, scene),
         );
-        deps.onCheckpoint({
-          tool: 'generate_tts',
-          stageId: params.stageId,
-          sceneId: scene.id,
-          order: scene.order,
-          title: scene.title,
-          sceneType: scene.type,
-          detail: `narration audio persisted for ${scene.id}`,
-        });
+        checkpoint(scene);
       }
       // Name the voice the new lines used, and that kept lines keep their old
       // audio: a count alone cannot show whether a roster voice change landed.

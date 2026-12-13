@@ -1,11 +1,34 @@
 /** A step's budget: a timeout is a retryable failure; the run's own abort is an abort. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isAbortError } from '@openmaic/generation';
 
-import { StepTimeoutError, withDeadline } from '@/lib/server/generation/run/deadline';
+import {
+  STEP_DEADLINES_MS,
+  StepTimeoutError,
+  withDeadline,
+} from '@/lib/server/generation/run/deadline';
 import { withRouteRetry } from '@/lib/server/generation/run/retry';
 
 describe('step deadlines', () => {
+  it.each([
+    { configured: undefined, expected: 30_000 },
+    { configured: '10000', expected: 30_000 },
+    { configured: '120000', expected: 120_000 },
+    { configured: '480000', expected: 480_000 },
+    { configured: '120000.5', expected: 30_000 },
+    { configured: '2147483648', expected: 30_000 },
+  ])(
+    'sets the narration clip deadline with TTS timeout $configured',
+    ({ configured, expected }) => {
+      vi.stubEnv('TTS_REQUEST_TIMEOUT_MS', configured);
+      try {
+        expect(STEP_DEADLINES_MS.narrationClip).toBe(expected);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it('fails a call that outlives its budget, even one that ignores its signal', async () => {
     const run = new AbortController();
     let seen: AbortSignal | undefined;

@@ -61,6 +61,10 @@ export interface SceneTtsSummary {
   voice?: SceneTtsVoice;
 }
 
+export function isSceneTtsTimeout(error: unknown): boolean {
+  return error instanceof TTSRequestTimeoutError || audioFailureKind(error) === 'timeout';
+}
+
 /** Small default. `OPENMAIC_AGENT_TTS_CONCURRENCY` overrides it. The cap is per process. */
 const AGENT_TTS_IN_FLIGHT_DEFAULT = 1;
 const AGENT_TTS_CONCURRENCY_ENV = 'OPENMAIC_AGENT_TTS_CONCURRENCY';
@@ -463,9 +467,8 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
               consumeConnectionCooldown(held.entry, coveredUntil);
             },
             rethrow: (error) =>
-              error instanceof TTSRequestTimeoutError ||
+              isSceneTtsTimeout(error) ||
               audioFailureKind(error) === 'voice-incompatible' ||
-              audioFailureKind(error) === 'timeout' ||
               input.signal?.aborted === true ||
               isTtsBudgetWaitError(error),
           },
@@ -494,12 +497,7 @@ export async function synthesizeSceneNarration(input: SceneTtsInput): Promise<Sc
         // A hung provider must fail the tool call with the retryable timeout
         // error instead of degrading into a per-action failure: the remaining
         // actions would hit the same hung upstream and the session would wedge.
-        if (
-          error instanceof TTSRequestTimeoutError ||
-          error instanceof ModelAuthorizationError ||
-          audioFailureKind(error) === 'timeout'
-        )
-          throw error;
+        if (isSceneTtsTimeout(error) || error instanceof ModelAuthorizationError) throw error;
         failed.push({
           id: action.id,
           reason: runFailureCode(error).errorCode,

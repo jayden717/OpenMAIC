@@ -1,10 +1,12 @@
 import { setDeploymentConfigForTests } from '@/lib/server/model-config/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { AudioProviderError } from '@/lib/audio/provider-error';
 import { TTSRequestTimeoutError } from '@/lib/audio/tts-providers';
 import { buildCourseAudioAndDeckTools } from '@/lib/server/agent-runtime/course-edit/tools';
-import type { CourseDocument, CourseStore } from '@/lib/server/agent-runtime/course-tools';
+import type { CourseStore } from '@/lib/server/agent-runtime/course-tools';
 import { synthesizeSceneNarration } from '@/lib/server/agent-runtime/scene-tts';
+import { ModelAuthorizationError } from '@/lib/server/model-config/model-authorization';
 import type { Scene } from '@/lib/types/stage';
 
 const mocks = vi.hoisted(() => ({
@@ -64,19 +66,35 @@ function hungTransport(captured: AbortSignal[]) {
   return mocks.fetch;
 }
 
-function makeStore(doc: CourseDocument | null): CourseStore {
-  return {
-    loadDocument: vi.fn(async () => doc),
-    putScene: vi.fn(async () => {}),
-    saveDocument: vi.fn(async () => {}),
-  } as unknown as CourseStore;
-}
-
-function courseDoc(): CourseDocument {
-  return {
+function narration() {
+  const doc = {
     stage: { id: 'stage-a', name: 'A', generatedAgentConfigs: [] },
     scenes: [structuredClone(scene)],
-  } as unknown as CourseDocument;
+  };
+  doc.scenes[0].actions!.push({ type: 'speech', id: 'speech-b', text: 'Bye' });
+  const store = {
+    loadDocument: vi.fn(async () => structuredClone(doc)),
+    mutateScene: vi.fn(
+      async (_stageId: string, _sceneId: string, mutate: (current: Scene) => Scene | null) => {
+        const next = mutate(structuredClone(doc.scenes[0]));
+        if (next) doc.scenes[0] = next;
+        return next !== null;
+      },
+    ),
+    putScene: vi.fn(),
+  };
+  const onCheckpoint = vi.fn();
+  const tool = buildCourseAudioAndDeckTools({
+    store: store as unknown as CourseStore,
+    onCheckpoint,
+    stageAccess: async () => ({ kind: 'owned' }),
+  }).find((entry) => entry.name === 'generate_tts')!;
+  const run = (signal?: AbortSignal) =>
+    tool.execute('call-1', { stageId: 'stage-a', order: 1 } as never, signal);
+  mocks.fetch.mockResolvedValueOnce(
+    new Response('audio', { headers: { 'Content-Type': 'audio/mpeg' } }),
+  );
+  return { doc, store, onCheckpoint, run };
 }
 
 describe('TTS abort propagation and per-request timeout', () => {
@@ -160,23 +178,82 @@ describe('TTS abort propagation and per-request timeout', () => {
     mocks.fetch.mockReset();
   });
 
+  it('saves completed lines before rethrowing the timeout and skips them on the next run', async () => {
+    const { doc, store, onCheckpoint, run } = narration();
+    const timeout = new TTSRequestTimeoutError('test', 'timed out');
+    mocks.fetch.mockImplementationOnce(async () => {
+      doc.scenes[0].title = 'Edited';
+      doc.scenes[0].actions!.reverse();
+      throw timeout;
+    });
+    await expect(run()).rejects.toBe(timeout);
+    expect(store.mutateScene).toHaveBeenCalledWith('stage-a', 'scene-a', expect.any(Function));
+    expect(store.putScene).not.toHaveBeenCalled();
+    expect(onCheckpoint).toHaveBeenCalledWith(expect.objectContaining({ title: 'Edited' }));
+    expect(doc.scenes[0].actions).toEqual([
+      { type: 'speech', id: 'speech-b', text: 'Bye' },
+      {
+        type: 'speech',
+        id: 'speech-a',
+        text: 'Hello',
+        audioId: 'https://openmaic.test/audio.mp3',
+        audioUrl: 'https://openmaic.test/audio.mp3',
+      },
+    ]);
+    mocks.fetch.mockResolvedValueOnce(
+      new Response('bye', { headers: { 'Content-Type': 'audio/mpeg' } }),
+    );
+    await expect(run()).resolves.toMatchObject({ details: { generated: 1, skipped: 1 } });
+    expect(mocks.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    { text: 'New narration' },
+    { speed: 1.5 },
+    { voice: 'new-voice' },
+    { audioId: 'uploaded' },
+    { audioUrl: 'uploaded.wav' },
+    { audioInvalidated: true },
+  ])('preserves edits to a completed line on provider timeout (%o)', async (edit) => {
+    const { doc, store, onCheckpoint, run } = narration();
+    const timeout = new AudioProviderError('UPSTREAM_TIMEOUT', 504, 'timeout');
+    mocks.fetch.mockImplementationOnce(async () => {
+      Object.assign(doc.scenes[0].actions![0], edit);
+      throw timeout;
+    });
+    await expect(run()).rejects.toBe(timeout);
+    expect(store.mutateScene).toHaveBeenCalledOnce();
+    expect(doc.scenes[0].actions![0]).toMatchObject(edit);
+    expect(store.putScene).not.toHaveBeenCalled();
+    expect(onCheckpoint).not.toHaveBeenCalled();
+  });
+
+  it('does not write completed lines when the model is unauthorized', async () => {
+    const { store, run } = narration();
+    const denied = new ModelAuthorizationError();
+    mocks.fetch.mockRejectedValueOnce(denied);
+    await expect(run()).rejects.toBe(denied);
+    expect(store.mutateScene).not.toHaveBeenCalled();
+    expect(store.putScene).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original timeout if the partial write fails', async () => {
+    const { store, onCheckpoint, run } = narration();
+    const timeout = new TTSRequestTimeoutError('test', 'timed out');
+    mocks.fetch.mockRejectedValueOnce(timeout);
+    store.mutateScene.mockRejectedValueOnce(new Error('write failed'));
+    await expect(run()).rejects.toBe(timeout);
+    expect(store.mutateScene).toHaveBeenCalledOnce();
+    expect(store.putScene).not.toHaveBeenCalled();
+    expect(onCheckpoint).not.toHaveBeenCalled();
+  });
+
   it('generate_tts returns the interrupted shape when cancelled mid-synthesis', async () => {
     const captured: AbortSignal[] = [];
+    const { store, run } = narration();
     hungTransport(captured);
-    const store = makeStore(courseDoc());
-    const tools = buildCourseAudioAndDeckTools({
-      store,
-      onCheckpoint: vi.fn(),
-    } as never);
-    const generateTts = tools.find((tool) => tool.name === 'generate_tts');
-    if (!generateTts) throw new Error('generate_tts not registered');
-
     const controller = new AbortController();
-    const promise = generateTts.execute(
-      'call-1',
-      { stageId: 'stage-a', order: 1 } as never,
-      controller.signal,
-    );
+    const promise = run(controller.signal);
 
     await vi.waitFor(() => expect(captured).toHaveLength(1));
     controller.abort();
@@ -186,6 +263,9 @@ describe('TTS abort propagation and per-request timeout', () => {
     // persists as "This tool call was interrupted".
     await expect(promise).rejects.toThrow(/aborted/i);
     expect(captured[0]?.aborted).toBe(true);
+    expect(mocks.persist).toHaveBeenCalledOnce();
+    expect(store.mutateScene).not.toHaveBeenCalled();
+    expect(store.putScene).not.toHaveBeenCalled();
     mocks.fetch.mockReset();
   });
 });
