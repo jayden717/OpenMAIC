@@ -348,12 +348,15 @@ function capabilityModels(
     const registryId = preset.capabilities[capability]?.registryId;
     if (registryId && isForceDisabled(capability, registryId)) continue;
     const offered = preset.trustsModelCatalogue === false ? [] : presetModels(preset, capability);
-    // A provider's own model list narrows (or names) the chat models it serves.
+    // A dedicated TTS endpoint can serve a different catalogue from its adapter.
     const allowed =
       providerId && registryId
         ? providerModelAllowlist(deployment, providerId, registryId, capability)
         : undefined;
-    let ids = capability === 'chat' && pinned?.length ? pinned : undefined;
+    const usesDeclaredModels =
+      capability === 'chat' ||
+      (capability === 'tts' && !workspace && Object.keys(preset.capabilities).length === 1);
+    let ids = usesDeclaredModels && pinned?.length ? pinned : undefined;
     if (allowed) ids = workspace ? ids?.filter((id) => allowed.includes(id)) : allowed;
     const models = ids
       ? ids.map(

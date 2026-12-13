@@ -106,6 +106,26 @@ it('repairs missing builtin references only outside the webFetch slot', async ()
 });
 
 describe('modelSettingsView', () => {
+  it('shows the declared model catalogue for each keyless TTS deployment', () => {
+    const cosyVoiceModel = 'Fun-CosyVoice3-0.5B-2512';
+    deployment({
+      providers: {
+        'cosyvoice-local': { preset: 'lemonade-tts', models: [cosyVoiceModel] },
+        'windows-sapi': { preset: 'lemonade-tts', models: ['windows-sapi'] },
+        'lemonade-tts': { preset: 'lemonade-tts' },
+      },
+      slots: { tts: `cosyvoice-local:${cosyVoiceModel}` },
+    });
+    const view = modelSettingsView(null);
+    const models = (id: string) =>
+      view.providers
+        .find((provider) => provider.id === id)
+        ?.capabilities.tts?.models.map((m) => m.id);
+    expect(models('cosyvoice-local')).toEqual([cosyVoiceModel]);
+    expect(models('windows-sapi')).toEqual(['windows-sapi']);
+    expect(models('lemonade-tts')).toEqual(['kokoro-v1']);
+  });
+
   it('waits for account discovery before advertising image input support', () => {
     deployment({
       providers: {

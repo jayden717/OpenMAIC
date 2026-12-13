@@ -98,7 +98,13 @@ import {
 } from '@/lib/model-settings/client';
 import { serviceEntries } from '@/lib/model-settings/services';
 
-import { chatPreset, makeView, withLlm, workspaceProvider } from '../model-settings/fixtures';
+import {
+  chatPreset,
+  makeView,
+  withLlm,
+  withSlots,
+  workspaceProvider,
+} from '../model-settings/fixtures';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -1017,6 +1023,66 @@ describe("the server's providers wherever chat models are offered", () => {
     expect(deepseek).toHaveLength(1);
     expect(deepseek[0].textContent).toContain('settings.modelServices.configured');
     expect(deepseek[0].textContent).not.toContain('·');
+  });
+});
+
+describe('TTS panel → deployment model catalogues', () => {
+  it('shows and assigns the models for each local provider sharing the Lemonade adapter', async () => {
+    const cosyVoiceModel = 'Fun-CosyVoice3-0.5B-2512';
+    const providers = [
+      { id: 'windows-sapi', model: 'windows-sapi', name: 'Windows SAPI' },
+      { id: 'cosyvoice-local', model: cosyVoiceModel, name: cosyVoiceModel },
+    ].map(({ id, model, name }) => ({
+      id,
+      preset: 'lemonade-tts',
+      presetName: 'Lemonade TTS',
+      presetKind: 'single' as const,
+      source: 'deployment' as const,
+      models: [model],
+      capabilities: { tts: { registryId: 'lemonade-tts', models: [{ id: model, name }] } },
+    }));
+    const view = withSlots(makeView({ providers }), {
+      tts: {
+        effective: {
+          status: 'assigned',
+          source: 'default',
+          resolvedAt: 'tts',
+          requirements: [],
+          providerId: 'cosyvoice-local',
+          providerSource: 'deployment',
+          presetId: 'lemonade-tts',
+          registryId: 'lemonade-tts',
+          modelId: cosyVoiceModel,
+        },
+      },
+    });
+    const { apply } = recordingApply(() => view);
+    mount(createElement(ModelServicesPanel, { view, apply, tab: 'tts', onTabChange: () => {} }));
+    expect(document.body.textContent).toContain(cosyVoiceModel);
+    expect(document.body.textContent).not.toContain('Kokoro v1');
+    expect(document.body.textContent).not.toContain('settings.modelSelectedViaVoice');
+
+    click(byText('windows-sapi'));
+    expect(document.body.textContent).toContain('Windows SAPI');
+    expect(document.body.textContent).not.toContain(cosyVoiceModel);
+    expect(document.body.textContent).not.toContain('Kokoro v1');
+    expect(apply).not.toHaveBeenCalled();
+    const preview = vi.fn().mockRejectedValue(new DOMException('Aborted', 'AbortError'));
+    vi.stubGlobal('fetch', preview);
+    click(byText('settings.testTTS'));
+    await flush();
+    const [, request] = preview.mock.calls.find(([url]) => url === '/api/generate/tts')!;
+    expect(JSON.parse(request.body)).toMatchObject({
+      previewProvider: 'windows-sapi',
+      previewModel: 'windows-sapi',
+    });
+
+    click(byText('settings.serverConfig.useForNarration'));
+    await flush();
+    expect(apply).toHaveBeenCalledWith(
+      { kind: 'slots', set: { tts: 'windows-sapi:windows-sapi' } },
+      view,
+    );
   });
 });
 

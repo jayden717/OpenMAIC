@@ -9,6 +9,7 @@ import { useSettingsStore } from '@/lib/store/settings';
 import {
   TTS_PROVIDERS,
   isQwenCloneVoice,
+  isQwenVoiceCloneModel,
   getManuallySelectableTTSModels,
 } from '@/lib/audio/constants';
 import type { BuiltInTTSProviderId } from '@/lib/audio/types';
@@ -117,9 +118,16 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
     !!ttsProvider?.requiresApiKey;
   const use = rootUse(view, 'tts', entry.id);
   const account = useAccountVoices(use.inUse && entryConfigured(entry));
-  const manuallySelectableModels = getManuallySelectableTTSModels(
-    providerId as BuiltInTTSProviderId,
-  );
+  const serviceModels =
+    entry.provider?.capabilities.tts?.models ?? entry.preset?.capabilities.tts?.models;
+  const manuallySelectableModels =
+    serviceModels?.filter((model) => !isQwenVoiceCloneModel(model.id)) ??
+    getManuallySelectableTTSModels(providerId as BuiltInTTSProviderId);
+  const fixedModelId =
+    serviceModels?.length === 1 && entry.provider?.models?.includes(serviceModels[0].id)
+      ? serviceModels[0].id
+      : undefined;
+  const previewModelId = use.modelId ?? fixedModelId;
 
   // The voice the test speaks with: the user's while this service is the
   // workspace's narration, else the service's own default.
@@ -128,7 +136,12 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
   const effectiveVoice =
     use.inUse && selection
       ? selection.voice
-      : defaultVoiceFor(providerId, use.modelId, entry.provider?.options, entry.provider?.voices);
+      : defaultVoiceFor(
+          providerId,
+          previewModelId,
+          entry.provider?.options,
+          entry.provider?.voices,
+        );
   const cloneSpeedDisabled =
     providerId === 'qwen-tts' && isQwenCloneVoice(effectiveVoice, entry.provider?.voices);
   const configured = entry.state === 'deployment' || entry.state === 'workspace' || isBrowser;
@@ -139,7 +152,7 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
   const makeNarration = async () => {
     setAssigning(true);
     try {
-      reportApply(await assignService(apply, view, entry, 'tts'), t);
+      reportApply(await assignService(apply, view, entry, 'tts', fixedModelId), t);
     } finally {
       setAssigning(false);
     }
@@ -205,7 +218,10 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
         // The service as the server saved it, not necessarily the one in use.
         ...(isBrowser
           ? {}
-          : { previewProvider: entry.id, ...(use.modelId ? { previewModel: use.modelId } : {}) }),
+          : {
+              previewProvider: entry.id,
+              ...(previewModelId ? { previewModel: previewModelId } : {}),
+            }),
       });
       // First synthesis can activate a clone even if the user stopped playback.
       if (
@@ -379,9 +395,11 @@ export function TTSSettings({ view, apply, entry }: ServicePanelProps) {
               </div>
             ))}
           </div>
-          <p className="text-[11px] text-muted-foreground/60">
-            {t('settings.modelSelectedViaVoice')}
-          </p>
+          {!fixedModelId && (
+            <p className="text-[11px] text-muted-foreground/60">
+              {t('settings.modelSelectedViaVoice')}
+            </p>
+          )}
         </div>
       )}
 
